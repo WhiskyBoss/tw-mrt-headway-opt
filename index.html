@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>捷運班距最佳化 MRT Headway Optimization</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0b1220;color:#e8eefc}
+header{padding:22px 18px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#38bdf8}
+.sub{color:#a9b8d6;line-height:1.6}.badge{display:inline-block;background:#7c2d12;color:#fed7aa;border:1px solid #fb923c;padding:3px 10px;border-radius:999px;font-size:13px;margin:6px 0}
+main{max-width:1100px;margin:auto;padding:12px 18px 30px;display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:860px){main{grid-template-columns:360px 1fr}}
+.card{background:#131e33;border:1px solid #26365a;border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+label{display:block;margin:14px 0 4px;color:#c7d5f2;font-size:14px}input[type=range]{width:100%;accent-color:#38bdf8}
+.val{color:#38bdf8;font-weight:700}button{background:#0284c7;color:#fff;border:0;border-radius:10px;padding:11px 14px;font-weight:700;cursor:pointer;width:100%;margin-top:14px}
+button.alt{background:#1e3a5f}button:active{transform:translateY(1px)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.stat{background:#0d1729;border:1px solid #24365c;border-radius:12px;padding:12px}
+.stat b{font-size:22px;color:#7dd3fc;display:block}.stat small{color:#9db0d4}
+canvas{width:100%;height:auto;background:#0a1426;border-radius:12px;border:1px solid #24365c}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;border-bottom:1px solid #24365c;text-align:right}th:first-child,td:first-child{text-align:left}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.note{color:#9db0d4;font-size:13px;line-height:1.7}
+footer{max-width:1100px;margin:auto;padding:0 18px 28px;color:#8fa3c8;font-size:13px;line-height:1.7}
+</style></head><body>
+<header><h1>🚇 捷運班距最佳化 <span>MRT Headway</span></h1>
+<div class="badge">⚠️ 示意路網，非官方班表 — Schematic network, not an official timetable</div>
+<p class="sub">在「乘客等待成本」與「營運／車隊容量成本」之間找平衡：調整各線班距、停站時間（dwell）與需求，演算法以週期時刻表（periodic timetable）的轉乘同步約束，最佳化各線發車相位偏移（offset），讓轉乘等待最小。</p></header>
+<main>
+<section class="card"><h2>控制</h2>
+<label>紅線班距 <span class="val" id="v-h0"></span> 分</label><input id="h0" type="range" min="2" max="12" step="0.5" value="5">
+<label>藍線班距 <span class="val" id="v-h1"></span> 分</label><input id="h1" type="range" min="2" max="12" step="0.5" value="6">
+<label>綠線班距 <span class="val" id="v-h2"></span> 分</label><input id="h2" type="range" min="2" max="12" step="0.5" value="8">
+<label>停站時間 dwell <span class="val" id="v-dwell"></span> 秒</label><input id="dwell" type="range" min="15" max="60" step="5" value="30">
+<label>需求倍率 <span class="val" id="v-dem"></span>×</label><input id="dem" type="range" min="0.3" max="2.5" step="0.1" value="1">
+<label>每列車容量 <span class="val" id="v-cap"></span> 人</label><input id="cap" type="range" min="400" max="1600" step="100" value="900">
+<label>等待時間價值 <span class="val" id="v-vot"></span> 元/人·分</label><input id="vot" type="range" min="1" max="10" step="0.5" value="4">
+<button id="btnOpt">🎯 一鍵最佳化班距＋轉乘同步</button>
+<button id="btnSync" class="alt">🔁 只最佳化轉乘相位偏移</button>
+<p class="note">模型：均勻到站平均等待 = 班距/2；轉乘等待由週期時刻表相位決定；車隊 = ⌈週期時間/班距⌉，週期時間含往返行駛、停站與折返；載客率 &gt;100% 產生擁擠懲罰。總成本 = 等待成本 + 營運成本 + 擁擠懲罰（每小時）。</p>
+</section>
+<section style="display:grid;gap:16px">
+<div class="card"><h2>示意路網（轉乘站以白圈標示）</h2><canvas id="map" width="720" height="380"></canvas></div>
+<div class="grid" id="stats"></div>
+<div class="card"><h2>各線結果</h2><div style="overflow-x:auto"><table id="tbl"></table></div>
+<p class="note" id="syncInfo"></p></div>
+<div class="card"><h2>班距取捨曲線（紅線：總成本 vs 班距）</h2><canvas id="chart" width="720" height="260"></canvas>
+<p class="note">左端班距小：等待短但車隊與營運成本高；右端班距大：營運便宜但等待與擁擠上升。最低點即最佳班距。</p></div>
+</section></main>
+<footer>免責聲明 Disclaimer：本頁為教育／示意用途的模擬工具，路網、站名、需求與成本參數皆為虛構示意，非官方班表、非任何捷運公司之營運規劃，亦不構成交通規劃建議。實際班距請以各捷運公司官方公告為準。</footer>
+<script>
+"use strict";
+// ---------- Core pure logic ----------
+function gcd(a,b){a=Math.abs(Math.round(a));b=Math.abs(Math.round(b));while(b){var t=a%b;a=b;b=t;}return a||1;}
+function lcm(a,b){return Math.abs(a*b)/gcd(a,b);}
+// Periodic timetable period (minutes) for integer-ish headways (scaled x2 to allow .5)
+function periodicPeriod(headways){
+  var scaled=headways.map(function(h){return Math.round(h*2);});
+  var p=scaled.reduce(function(acc,x){return lcm(acc,x);},1);
+  return p/2;
+}
+function waitingTime(headway){return headway/2;} // uniform arrivals
+// Wait for next departure: departures at offset + k*headway; passenger ready at arrivalPhase+walk
+function transferWait(arrivalPhase,walk,headway,offset){
+  offset=offset||0;
+  var ready=arrivalPhase+walk;
+  var phase=((ready-offset)%headway+headway)%headway;
+  return phase===0?0:headway-phase;
+}
+function cycleTime(runMin,dwellSec,stations,turnaroundMin){
+  turnaroundMin=(turnaroundMin==null?3:turnaroundMin);
+  var oneWay=runMin+dwellSec*Math.max(0,stations-1)/60;
+  return 2*oneWay+2*turnaroundMin;
+}
+function fleetNeeded(cycle,headway){return Math.ceil(cycle/headway-1e-9);}
+// Hourly cost breakdown for one line
+function lineCost(o){
+  var headway=o.headway,demand=o.demand,cap=o.capacity;
+  var trainsPerHour=60/headway;
+  var loadPerTrain=demand/trainsPerHour;
+  var loadFactor=loadPerTrain/cap;
+  var waitMin=waitingTime(headway);
+  var waitCost=demand*waitMin*(o.vot||4);
+  var fleet=fleetNeeded(cycleTime(o.runMin,o.dwellSec,o.stations,o.turnaroundMin),headway);
+  var opCost=fleet*(o.costPerTrainHour||9000);
+  var crowd=0;
+  if(loadFactor>0.85){var ex=loadFactor-0.85;crowd=demand*ex*ex*220;}
+  return {headway:headway,waitMin:waitMin,waitCost:waitCost,opCost:opCost,crowdCost:crowd,
+    total:waitCost+opCost+crowd,fleet:fleet,loadFactor:loadFactor,loadPerTrain:loadPerTrain,
+    cycle:cycleTime(o.runMin,o.dwellSec,o.stations,o.turnaroundMin)};
+}
+function optimizeHeadway(o,minH,maxH,step){
+  minH=minH||2;maxH=maxH||12;step=step||0.5;
+  var best=null;
+  for(var h=minH;h<=maxH+1e-9;h+=step){
+    var c=lineCost(Object.assign({},o,{headway:Math.round(h*100)/100}));
+    if(!best||c.total<best.total)best=c;
+  }
+  return best;
+}
+// Transfers: {from,to,flow (pax/hr),walkMin,arrivalPhase (min within from-line cycle at transfer stn)}
+// Offsets per line; coordinate descent over 0.25-min grid within each headway.
+function transferCostTotal(lines,transfers,offsets,vot){
+  vot=vot||4;var totalWait=0,totalFlow=0,cost=0;
+  transfers.forEach(function(t){
+    var arr=t.arrivalPhase+offsets[t.from];
+    var w=transferWait(arr,t.walkMin,lines[t.to].headway,offsets[t.to]);
+    totalWait+=w*t.flow;totalFlow+=t.flow;cost+=w*t.flow*vot;
+  });
+  return {avgWait:totalFlow?totalWait/totalFlow:0,cost:cost,totalWait:totalWait};
+}
+function optimizeOffsets(lines,transfers,vot){
+  var offsets=lines.map(function(){return 0;});
+  var best=transferCostTotal(lines,transfers,offsets,vot).cost;
+  for(var round=0;round<4;round++){
+    for(var i=0;i<lines.length;i++){
+      var h=lines[i].headway;
+      for(var cand=0;cand<h-1e-9;cand+=0.25){
+        var trial=offsets.slice();trial[i]=Math.round(cand*100)/100;
+        var c=transferCostTotal(lines,transfers,trial,vot).cost;
+        if(c<best-1e-9){best=c;offsets=trial;}
+      }
+    }
+  }
+  return {offsets:offsets,cost:best,avgWait:transferCostTotal(lines,transfers,offsets,vot).avgWait};
+}
+// ---------- Schematic network (fictional) ----------
+var LINES=[
+ {name:"紅線",color:"#ef4444",runMin:34,stations:18,baseDemand:26000,pts:[[60,330],[150,290],[240,250],[330,215],[420,180],[520,140],[640,90]]},
+ {name:"藍線",color:"#38bdf8",runMin:30,stations:16,baseDemand:22000,pts:[[60,80],[170,120],[260,160],[330,215],[470,240],[590,270],[660,320]]},
+ {name:"綠線",color:"#4ade80",runMin:26,stations:14,baseDemand:15000,pts:[[180,350],[250,290],[330,215],[420,180],[500,120],[560,60]]}
+];
+var TRANSFERS=[
+ {from:0,to:1,flow:5200,walkMin:3,arrivalPhase:11.5,at:[330,215],label:"中央轉乘站"},
+ {from:1,to:0,flow:4800,walkMin:3,arrivalPhase:14,at:[330,215],label:"中央轉乘站"},
+ {from:0,to:2,flow:3100,walkMin:2.5,arrivalPhase:17,at:[420,180],label:"東門站（示意）"},
+ {from:2,to:0,flow:2900,walkMin:2.5,arrivalPhase:9,at:[420,180],label:"東門站（示意）"},
+ {from:1,to:2,flow:2100,walkMin:3.5,arrivalPhase:12,at:[330,215],label:"中央轉乘站"},
+ {from:2,to:1,flow:1900,walkMin:3.5,arrivalPhase:8,at:[330,215],label:"中央轉乘站"}
+];
+var state={offsets:[0,0,0],optimized:false};
+function $(id){return document.getElementById(id);}
+function params(){
+  return {headways:[+$("h0").value,+$("h1").value,+$("h2").value],dwell:+$("dwell").value,
+    dem:+$("dem").value,cap:+$("cap").value,vot:+$("vot").value};
+}
+function compute(p){
+  var lines=LINES.map(function(L,i){return {name:L.name,headway:p.headways[i]};});
+  var results=LINES.map(function(L,i){
+    return lineCost({headway:p.headways[i],demand:L.baseDemand*p.dem,capacity:p.cap,
+      runMin:L.runMin,dwellSec:p.dwell,stations:L.stations,vot:p.vot});
+  });
+  var sync=transferCostTotal(lines,TRANSFERS,state.offsets,p.vot);
+  var total=results.reduce(function(s,r){return s+r.total;},0)+sync.cost;
+  return {lines:lines,results:results,sync:sync,total:total,period:periodicPeriod(p.headways)};
+}
+function fmt(n){return Math.round(n).toLocaleString("en-US");}
+function drawMap(){
+  var cv=$("map");if(!cv)return;var ctx=null;try{ctx=cv.getContext("2d");}catch(e){}
+  if(!ctx)return;
+  ctx.clearRect(0,0,720,380);
+  LINES.forEach(function(L){
+    ctx.strokeStyle=L.color;ctx.lineWidth=5;ctx.lineJoin="round";ctx.beginPath();
+    L.pts.forEach(function(pt,i){i?ctx.lineTo(pt[0],pt[1]):ctx.moveTo(pt[0],pt[1]);});ctx.stroke();
+    L.pts.forEach(function(pt){ctx.fillStyle="#0b1220";ctx.beginPath();ctx.arc(pt[0],pt[1],5,0,7);ctx.fill();
+      ctx.strokeStyle=L.color;ctx.lineWidth=2.5;ctx.stroke();});
+    ctx.fillStyle=L.color;ctx.font="bold 15px sans-serif";
+    ctx.fillText(L.name,L.pts[0][0]-8,L.pts[0][1]-14);
+  });
+  [[330,215,"中央轉乘站"],[420,180,"東門（示意）"]].forEach(function(t){
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(t[0],t[1],9,0,7);ctx.fill();
+    ctx.fillStyle="#0b1220";ctx.beginPath();ctx.arc(t[0],t[1],4,0,7);ctx.fill();
+    ctx.fillStyle="#e8eefc";ctx.font="13px sans-serif";ctx.fillText(t[2],t[0]+13,t[1]+4);
+  });
+}
+function drawChart(p){
+  var cv=$("chart");if(!cv)return;var ctx=null;try{ctx=cv.getContext("2d");}catch(e){}
+  if(!ctx)return;
+  ctx.clearRect(0,0,720,260);
+  var pts=[];for(var h=2;h<=12;h+=0.5){
+    pts.push([h,lineCost({headway:h,demand:LINES[0].baseDemand*p.dem,capacity:p.cap,runMin:LINES[0].runMin,dwellSec:p.dwell,stations:LINES[0].stations,vot:p.vot}).total]);
+  }
+  var max=Math.max.apply(null,pts.map(function(x){return x[1];}));
+  var best=pts.reduce(function(a,b){return b[1]<a[1]?b:a;});
+  ctx.strokeStyle="#334a75";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(55,15);ctx.lineTo(55,225);ctx.lineTo(700,225);ctx.stroke();
+  ctx.strokeStyle="#38bdf8";ctx.lineWidth=3;ctx.beginPath();
+  pts.forEach(function(pt,i){var x=55+(pt[0]-2)/10*635,y=225-pt[1]/max*200;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();
+  var bx=55+(best[0]-2)/10*635,by=225-best[1]/max*200;
+  ctx.fillStyle="#facc15";ctx.beginPath();ctx.arc(bx,by,6,0,7);ctx.fill();
+  ctx.fillStyle="#e8eefc";ctx.font="13px sans-serif";
+  ctx.fillText("最佳 "+best[0]+" 分",Math.min(bx+10,620),by-8);
+  ctx.fillText("2 分",50,245);ctx.fillText("12 分",665,245);ctx.fillText("總成本/小時",60,28);
+}
+function render(){
+  var p=params();
+  ["h0","h1","h2"].forEach(function(id,i){$("v-"+id).textContent=p.headways[i];});
+  $("v-dwell").textContent=p.dwell;$("v-dem").textContent=p.dem.toFixed(1);
+  $("v-cap").textContent=p.cap;$("v-vot").textContent=p.vot;
+  var r=compute(p);
+  var fleet=r.results.reduce(function(s,x){return s+x.fleet;},0);
+  $("stats").innerHTML=
+    stat("NT$ "+fmt(r.total),"總成本 / 小時")+stat(fleet+" 列","所需車隊（合計）")+
+    stat(r.sync.avgWait.toFixed(2)+" 分","平均轉乘等待")+stat(r.period+" 分","週期時刻表週期")+
+    stat(state.offsets.map(function(o){return o.toFixed(2);}).join(" / "),"各線相位偏移（分）");
+  function stat(b,s){return '<div class="stat"><b>'+b+'</b><small>'+s+'</small></div>';}
+  var html="<tr><th>路線</th><th>班距</th><th>平均等待</th><th>車隊</th><th>載客率</th><th>等待成本</th><th>營運成本</th><th>擁擠懲罰</th></tr>";
+  r.results.forEach(function(x,i){
+    html+="<tr><td><span class='dot' style='background:"+LINES[i].color+"'></span>"+LINES[i].name+"</td><td>"+x.headway+" 分</td><td>"+
+      x.waitMin.toFixed(1)+" 分</td><td>"+x.fleet+"</td><td>"+Math.round(x.loadFactor*100)+"%</td><td>"+fmt(x.waitCost)+
+      "</td><td>"+fmt(x.opCost)+"</td><td>"+fmt(x.crowdCost)+"</td></tr>";
+  });
+  $("tbl").innerHTML=html;
+  $("syncInfo").textContent="轉乘同步：6 組轉乘流合計每小時 "+fmt(TRANSFERS.reduce(function(s,t){return s+t.flow;},0))+
+    " 人，平均轉乘等待 "+r.sync.avgWait.toFixed(2)+" 分，轉乘等待成本 NT$ "+fmt(r.sync.cost)+"/小時。週期時刻表以 "+
+    r.period+" 分鐘為一個重複週期（各班距之最小公倍數），偏移量在此週期內同步。";
+  drawMap();drawChart(p);
+  state.last=r;state.params=p;
+}
+["h0","h1","h2","dwell","dem","cap","vot"].forEach(function(id){
+  $(id).addEventListener("input",render);
+});
+$("btnSync").addEventListener("click",function(){
+  var p=params();
+  var lines=LINES.map(function(L,i){return {name:L.name,headway:p.headways[i]};});
+  state.offsets=optimizeOffsets(lines,TRANSFERS,p.vot).offsets;render();
+});
+$("btnOpt").addEventListener("click",function(){
+  var p=params();
+  LINES.forEach(function(L,i){
+    var best=optimizeHeadway({demand:L.baseDemand*p.dem,capacity:p.cap,runMin:L.runMin,
+      dwellSec:p.dwell,stations:L.stations,vot:p.vot});
+    $("h"+i).value=best.headway;
+  });
+  p=params();
+  var lines=LINES.map(function(L,i){return {name:L.name,headway:p.headways[i]};});
+  state.offsets=optimizeOffsets(lines,TRANSFERS,p.vot).offsets;
+  state.optimized=true;render();
+});
+render();
+window.__app={gcd:gcd,lcm:lcm,periodicPeriod:periodicPeriod,waitingTime:waitingTime,
+  transferWait:transferWait,cycleTime:cycleTime,fleetNeeded:fleetNeeded,lineCost:lineCost,
+  optimizeHeadway:optimizeHeadway,transferCostTotal:transferCostTotal,optimizeOffsets:optimizeOffsets,
+  LINES:LINES,TRANSFERS:TRANSFERS,state:state,compute:compute,params:params,render:render};
+</script></body></html>
